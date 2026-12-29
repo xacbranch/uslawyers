@@ -235,11 +235,20 @@ export function valueOf(item, settings = DEFAULT_SETTINGS) {
   return { total, basis, net, list: net >= settings.minNet };
 }
 
+/** True when two scans are the same work in the same format, allowing for a missing name. */
+export function sameItem(a, b) {
+  if (a.code && b.code) return a.code === b.code;
+  if (norm(a.title) !== norm(b.title)) return false;
+  if (a.kind !== b.kind && a.kind !== 'other' && b.kind !== 'other') return false;
+  const x = creatorKeys(a.creator).filter(Boolean), y = creatorKeys(b.creator).filter(Boolean);
+  return !x.length || !y.length || x.some((k) => y.includes(k));
+}
+
 // ---------- links ----------
 
 export function ebayLinks(item) {
-  const isBarcode = item.code && item.code !== item.title;
-  const q = encodeURIComponent(isBarcode ? item.code : [item.title, item.creator].filter(Boolean).join(' '));
+  const words = { cd: 'CD', dvd: 'DVD', bluray: 'Blu-ray', vinyl: 'vinyl' }[item.kind];
+  const q = encodeURIComponent(item.code || [item.title, item.creator, words].filter(Boolean).join(' '));
   const base = `https://www.ebay.com/sch/i.html?_nkw=${q}`;
   return { sold: `${base}&LH_Sold=1&LH_Complete=1`, active: base };
 }

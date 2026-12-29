@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Shelf scanner</title>
-<meta name="claude:search" content="A live barcode scanner for books, CDs, DVDs and records. Point the phone camera at a barcode and each item joins a list with its resale value, what is left after fees, and whether it is already in a music library. Yellow and red price-sticker look. Also known as a resale scanner, thrift scanner or media price checker.">
+<meta name="claude:search" content="A live camera scanner for books, CDs, DVDs and records. Hold the phone over covers or a shelf of spines: it reads the names, keeps a small picture of each cover, and lists resale value, what is left after fees, and whether the album is already in a music library. Yellow and red price-sticker look. Also known as a shelf reader, thrift scanner or media price checker.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@400;600&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -18,23 +18,24 @@
 
     <div class="view" id="view">
       <video id="video" playsinline muted></video>
-      <div class="aim" aria-hidden="true"></div>
       <div class="idle" id="idle">
         <button id="start" class="big">Start camera</button>
-        <p id="camera-note">Point at the barcode on the back. Keep going, prices fill in behind you.</p>
+        <p id="camera-note">Hold it over a cover or a shelf of spines, still for a moment. Claude reads the names, so what the camera sees is sent to Claude.</p>
       </div>
       <div class="live">
+        <span id="state" role="status"></span>
         <button id="torch" hidden aria-pressed="false">Light</button>
         <button id="stop">Stop</button>
       </div>
       <div class="last" id="last" hidden>
+        <img id="last-cover" alt="">
+        <span class="what"><strong id="last-title"></strong><small id="last-note"></small></span>
         <span class="tag" id="last-tag"></span>
-        <span><strong id="last-title"></strong><small id="last-note"></small></span>
       </div>
     </div>
 
     <form id="typed">
-      <label for="q">No barcode? Type the ISBN, number or title</label>
+      <label for="q">Or type a title, or the ISBN from inside the cover</label>
       <div><input id="q" name="q" autocomplete="off" enterkeyhint="search" placeholder="Dummy Portishead CD"><button>Add</button></div>
     </form>
   </section>
@@ -62,7 +63,7 @@
     <ul id="items"></ul>
     <div id="empty">
       <h2>Your pile starts here</h2>
-      <p>Each item you scan lands in this list with a price, what you would keep after fees, and whether the album is already in your library.</p>
+      <p>Everything Claude reads lands in this list with its cover, a price, what you would keep after fees, and whether the album is already in your library.</p>
     </div>
 
     <details class="setup">
@@ -77,7 +78,9 @@
         <label class="button">Use another CSV<input id="library-file" type="file" accept=".csv,text/csv"></label>
         <button id="export">Export list</button>
         <button id="clear">Clear list</button>
-        <label class="check"><input id="sound" type="checkbox"> Beep on scan</label>
+        <label class="check"><input id="autoPrice" type="checkbox"> Price as I scan</label>
+        <label class="check"><input id="careful" type="checkbox"> Careful reading. Finds more covers, uses more of your Claude usage</label>
+        <label class="check"><input id="sound" type="checkbox"> Beep on each view</label>
       </div>
     </details>
   </section>
@@ -89,14 +92,16 @@
   <li>
     <details>
       <summary>
-        <span class="tag"></span>
+        <img alt="">
         <span class="what"><strong></strong><small></small><em hidden></em></span>
+        <span class="tag"></span>
       </summary>
       <div class="more">
         <p class="why"></p>
         <p class="basis"></p>
         <p class="sources"></p>
         <div class="actions">
+          <label>Read it wrong? Fix the name<input class="name" autocomplete="off"></label>
           <label>Sold price you found, $<input class="sold" type="number" min="0" step="0.01" inputmode="decimal"></label>
           <a class="button sold-link" target="_blank" rel="noopener">Sold on eBay</a>
           <a class="button active-link" target="_blank" rel="noopener">For sale on eBay</a>

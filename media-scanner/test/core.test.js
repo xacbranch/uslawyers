@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReference, matchReference, netOf, norm, parseCode, parseCsv, summarise, toCsv, valueOf } from '../web/core.js';
+import { buildReference, matchReference, netOf, norm, parseCode, parseCsv, sameItem, summarise, toCsv, valueOf } from '../web/core.js';
 import { cleanAnswer } from '../web/backend.js';
+import { cleanReading } from '../web/reading.js';
+import { brightness, compare, detail } from '../web/camera.js';
 
 test('parseCode accepts the codes found on media and rejects misreads', () => {
   assert.deepEqual(parseCode('978-0-14-032872-1'), { code: '9780140328721', type: 'isbn' });
@@ -81,4 +83,32 @@ test('a web answer without a source loses its price', () => {
   assert.equal(cleanAnswer({ ...raw, sources: [{ url: 'javascript:alert(1)' }] }).price, null);
   assert.deepEqual(cleanAnswer(null).title, '');
   assert.equal(cleanAnswer({ ...raw, kind: '<b>' }).kind, 'other');
+});
+
+test('the same work read twice is one item, but formats and artists stay apart', () => {
+  const dummy = { title: 'Dummy', creator: 'Portishead', kind: 'cd' };
+  assert.ok(sameItem(dummy, { title: 'DUMMY', creator: '', kind: 'other' }));
+  assert.ok(sameItem({ title: 'Good Omens', creator: 'Terry Pratchett, Neil Gaiman', kind: 'book' }, { title: 'Good Omens', creator: 'Neil Gaiman', kind: 'book' }));
+  assert.ok(!sameItem(dummy, { ...dummy, kind: 'vinyl' }));
+  assert.ok(!sameItem({ title: 'Greatest Hits', creator: 'Queen', kind: 'cd' }, { title: 'Greatest Hits', creator: 'ABBA', kind: 'cd' }));
+});
+
+test('a reading keeps usable items and drops impossible boxes', () => {
+  const box = { left: 10, top: 10, right: 200, bottom: 5000 };
+  const items = cleanReading({ items: [{ title: ' Dune ', creator: 'Frank Herbert', kind: 'book', box }, { title: 'X', kind: 'tape', box: { left: 5 } }, { title: '' }, null] }, 900, 1000);
+  assert.deepEqual(items[0], { title: 'Dune', creator: 'Frank Herbert', kind: 'book', box: { left: 10, top: 10, right: 200, bottom: 1000 } });
+  assert.deepEqual(items[1], { title: 'X', creator: '', kind: 'other', box: null });
+  assert.equal(items.length, 2);
+  assert.deepEqual(cleanReading('nonsense', 1, 1), []);
+});
+
+test('the camera tells shake, light and movement from a new cover', () => {
+  const picture = (f) => brightness(Uint8ClampedArray.from({ length: 192 * 192 * 4 }, (_, i) => f(Math.floor(i / 4) % 192, Math.floor(i / 768))));
+  const shelf = (slide = 0, light = 1) => picture((x, y) => light * (Math.floor((x + slide) / 23) % 2 ? 60 : 180) + (Math.floor(y / 40) % 2 ? 20 : 0));
+  const same = compare(shelf(), shelf(2, 0.8)), slid = compare(shelf(), shelf(12)), other = compare(shelf(), picture((x, y) => (Math.hypot(x - 96, y - 96) < 60 ? 200 : 40)));
+  assert.ok(same.left < 1.15 && same.moved <= 1, JSON.stringify(same));
+  assert.equal(slid.moved, 3);
+  assert.ok(other.left > 1.15, JSON.stringify(other));
+  assert.ok(detail(shelf()) > 2.5);
+  assert.equal(detail(picture(() => 128)), 0);
 });

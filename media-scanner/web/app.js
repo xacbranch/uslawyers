@@ -1,7 +1,7 @@
 import {
-  DEFAULT_SETTINGS, buildReference, ebayLinks, matchReference, norm, parseCode, toCsv, valueOf,
+  DEFAULT_SETTINGS, buildReference, ebayLinks, matchReference, parseCode, sameItem, toCsv, valueOf,
 } from './core.js';
-import { startCamera } from './camera.js';
+import { cutOut, startCamera } from './camera.js';
 import { connect } from './backend.js';
 
 const $ = (id) => document.getElementById(id);
@@ -19,7 +19,7 @@ const local = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode */ } },
 };
-const settings = { ...DEFAULT_SETTINGS, sound: true, ...local.get('settings', {}) };
+const settings = { ...DEFAULT_SETTINGS, sound: true, autoPrice: true, careful: true, ...local.get('settings', {}) };
 
 function notice(text) { $('notice').textContent = text ?? ''; $('notice').hidden = !text; }
 
@@ -52,37 +52,101 @@ async function save(item) {
   }
 }
 
-async function remove(ids) {
+function remove(ids) {
   const gone = ids.map((id) => items.get(id)).filter(Boolean);
-  for (const item of gone) { items.delete(item.id); unsaved.delete(item.id); }
-  draw();
+  forget(ids);
   toast(gone.length === 1 ? `Removed ${gone[0].title || gone[0].code}` : `Removed ${gone.length} items`, () => gone.forEach(save));
-  try { await backend.remove(gone.map((i) => i.id), [...items.values()]); }
+}
+
+async function forget(ids) {
+  for (const id of ids) { items.delete(id); unsaved.delete(id); }
+  draw();
+  try { await backend.remove(ids, [...items.values()]); }
   catch { notice('That could not be removed from storage. It may come back when you reload.'); }
 }
 
-/** Add a scanned code or typed text. Returns the item it became. */
-function add(text) {
-  const code = parseCode(text)?.code ?? '';
-  const title = code ? '' : text.trim();
-  const known = [...items.values()].find((i) => (code ? i.code === code : norm(i.query) === norm(title)));
-  lastId = known?.id ?? code ?? null;
+let count = 0;
+/** Add something read or typed, unless it is already in the pile. */
+function add(found) {
+  // A corrected item still answers to the name it was first read as, or the next look adds it again.
+  const known = [...items.values()].find((i) => sameItem(i, found) || (i.readAs && sameItem({ ...i, ...i.readAs }, found)));
+  lastId = known?.id ?? `t-${Date.now().toString(36)}-${count++}`;
   if (known) {
-    toast(`Already in the pile: ${known.title || known.code}`);
-    draw();
-    return known;
+    if (!known.cover && found.cover) save({ ...known, cover: found.cover });
+    else draw();
+    return false;
   }
-  const item = { id: code || `t-${Date.now().toString(36)}`, code, query: code || title, title, creator: '', kind: 'other', status: 'waiting', at: Date.now() };
-  lastId = item.id;
-  save(item);
-  enqueue([item.id]);
-  return item;
+  const readAs = found.read ? { title: found.title, creator: found.creator } : null;
+  save({ code: '', title: '', creator: '', kind: 'other', cover: null, ...found, readAs, id: lastId, status: 'waiting', at: Date.now() });
+  if (settings.autoPrice) enqueue([lastId]);
+  return true;
+}
+
+// ---------- reading queue: the camera moves on while Claude reads ----------
+
+const MAX_VIEWS = 4; // views waiting or being read; past this the camera waits
+const MAX_EMPTY = 6; // stop spending usage when nothing readable is in front of it
+const views = [];
+let reading = 0, empty = 0, paused = false;
+
+const canRead = () => Boolean(backend?.read) && !paused && views.length + reading < MAX_VIEWS;
+
+function onView(view) {
+  $('view').classList.add('hit');
+  setTimeout(() => $('view').classList.remove('hit'), 300);
+  views.push(view);
+  readNext();
+}
+
+async function readNext() {
+  while (views.length && reading < 2) {
+    const view = views.shift();
+    reading++;
+    drawState();
+    try {
+      const found = await backend.read(view, { careful: settings.careful });
+      empty = found.length ? 0 : empty + 1;
+      for (const { box, ...item } of found) add({ ...item, read: true, cover: cutOut(view, box) });
+      if (empty >= MAX_EMPTY) pause('Nothing readable in the last few views, so reading is paused to save your Claude usage. Move closer or turn on more light, then tap the view.');
+      else clearFailure();
+    } catch (e) {
+      if (e.stop || ++empty >= MAX_EMPTY) { views.length = 0; pause(e.message); }
+      else { notice(failure = e.message); camera?.again(); }
+    } finally {
+      reading--;
+    }
+  }
+  drawState();
+}
+
+function pause(why) {
+  paused = true;
+  notice(failure = why);
+}
+
+function resume() {
+  paused = false;
+  empty = 0;
+  clearFailure();
+  camera?.again();
+  drawState();
+}
+
+function drawState() {
+  const busy = views.length + reading;
+  $('state').textContent = !backend ? 'Connecting' : !backend.read ? 'Cannot read here' : paused ? 'Paused, tap to go on'
+    : busy ? (busy > 1 ? `Reading ${busy} views` : 'Reading') : empty ? 'Nothing read. Move closer' : 'Hold still to read';
 }
 
 // ---------- pricing queue: scanning never waits for a price ----------
 
 const queue = [];
 let running = 0, failure = '';
+
+function clearFailure() {
+  if (failure && $('notice').textContent === failure) notice('');
+  failure = '';
+}
 
 function enqueue(ids) {
   if (!backend?.price) return;
@@ -98,9 +162,9 @@ async function pump() {
     for (const item of batch) items.set(item.id, { ...item, status: 'pricing' });
     draw();
     try {
-      const found = await backend.price(batch.map((i) => i.query));
+      const found = await backend.price(batch);
       batch.forEach((item, i) => finish(item.id, found[i]));
-      if (failure && $('notice').textContent === failure) notice('');
+      clearFailure();
     } catch (e) {
       batch.forEach((item) => finish(item.id, null));
       if (e.stop) queue.length = 0;
@@ -117,10 +181,18 @@ function finish(id, found) {
   if (!item) return; // removed while it was being priced
   if (!found) return void save({ ...item, status: 'waiting' });
   const { title, creator, year, kind, price, sources = [], warnings = [] } = found;
-  save({
-    ...item, title: title || item.title, creator: creator || '', year: year ?? null, kind: kind || 'other',
-    price: price ?? null, sources, warnings, status: title || price ? 'done' : 'missing',
-  });
+  // A name you fixed always stands. One read off a cover stands unless the lookup can correct it.
+  const ownName = item.fixed || (item.read && !backend.confirms);
+  const next = {
+    ...item, year: year ?? null, price: price ?? null, sources, warnings, status: title || price ? 'done' : 'missing',
+    title: (ownName && item.title) || title || item.title,
+    creator: (ownName && item.creator) || creator || item.creator,
+    kind: item.kind !== 'other' ? item.kind : kind || 'other',
+  };
+  const twin = next.title !== item.title && [...items.values()].find((i) => i.id !== id && sameItem(i, next));
+  if (!twin) return void save(next);
+  if (lastId === id) lastId = twin.id;
+  forget([id]); // a misreading of something already in the pile
 }
 
 // ---------- drawing ----------
@@ -130,7 +202,7 @@ function describe(item) {
   const p = item.price;
   if (item.status === 'pricing') return { value, tag: 'Pricing', cls: 'words', why: 'Looking it up now.' };
   if (value.total == null) {
-    const why = item.status === 'missing' ? 'Nothing found for this barcode. On older paperbacks the outside barcode is only a price code: type the ISBN from inside the cover.'
+    const why = item.status === 'missing' ? 'Nothing found under this name. Check it was read correctly, and fix it below if not.'
       : item.status === 'waiting' ? 'Not priced yet.' : 'Found the title, but no price.';
     return { value, tag: item.status === 'waiting' ? 'Waiting' : item.status === 'missing' ? 'Not found' : 'No price', cls: 'words', why };
   }
@@ -153,8 +225,14 @@ function libraryText(m) {
   return `You have ${m.albums} other ${m.albums === 1 ? 'title' : 'titles'} by ${m.creator}`;
 }
 
-const headline = (item) => item.title || item.code || item.query;
+const headline = (item) => item.title || item.code;
 const subline = (item) => [item.creator, KIND[item.kind], item.year, item.title && item.code].filter(Boolean).join(' · ');
+
+/** Only our own cut-outs are shown, never an address from stored data. */
+function setCover(img, item) {
+  const src = /^data:image\/jpeg;base64,/.test(item.cover ?? '') ? item.cover : '';
+  if (src) { if (img.src !== src) img.src = src; } else img.removeAttribute('src');
+}
 
 function setTag(el, view) {
   el.className = `tag ${view.cls}`;
@@ -166,6 +244,12 @@ function rowFor(id) {
   if (li) return li;
   li = $('row').content.firstElementChild.cloneNode(true);
   li.querySelector('.sold').addEventListener('change', (e) => save({ ...items.get(id), soldPrice: Number(e.target.value) || null }));
+  li.querySelector('.name').addEventListener('change', (e) => {
+    const title = e.target.value.trim();
+    if (!title || title === items.get(id).title) return;
+    save({ ...items.get(id), title, fixed: true, code: '', price: null, sources: [], year: null, status: 'waiting' });
+    enqueue([id]);
+  });
   li.querySelector('.again').addEventListener('click', () => enqueue([id]));
   li.querySelector('.remove').addEventListener('click', () => remove([id]));
   rows.set(id, li);
@@ -176,6 +260,7 @@ function drawRow(li, item) {
   const view = describe(item);
   const q = (s) => li.querySelector(s);
   setTag(q('.tag'), view);
+  setCover(q('img'), item);
   q('.what strong').textContent = headline(item);
   q('.what small').textContent = subline(item);
   q('.what em').textContent = libraryText(item.match);
@@ -192,6 +277,7 @@ function drawRow(li, item) {
   q('.active-link').href = links.active;
   q('.again').hidden = !backend?.price;
   q('.again').disabled = item.status === 'pricing';
+  if (document.activeElement !== q('.name')) q('.name').value = item.title;
   if (document.activeElement !== q('.sold')) q('.sold').value = item.soldPrice ?? '';
 }
 
@@ -225,6 +311,7 @@ function draw() {
   $('last').hidden = !last;
   if (last) {
     setTag($('last-tag'), describe(last));
+    setCover($('last-cover'), last);
     $('last-title').textContent = headline(last);
     $('last-note').textContent = libraryText(last.match) || subline(last);
   }
@@ -235,24 +322,16 @@ function draw() {
 const CAMERA_HELP = {
   NotFoundError: 'No camera found on this device. You can still type a number below.',
   NotReadableError: 'Another app is using the camera. Close it, then start again.',
-  decoder: 'The barcode reader did not load. Check your connection, then start again.',
 };
 
 async function start() {
   $('start').disabled = true;
-  $('camera-note').textContent = 'Opening the camera…';
+  $('camera-note').textContent = 'Opening the camera';
   try {
     camera = await startCamera($('video'), {
-      sound: () => settings.sound,
-      onCode(code) {
-        if (!parseCode(code)) return false;
-        $('view').classList.add('hit');
-        setTimeout(() => $('view').classList.remove('hit'), 350);
-        add(code);
-        return true;
-      },
-      onEnd: stop,
+      sound: () => settings.sound, onView, canRead, onEnd: stop,
     });
+    resume();
     $('view').classList.add('on');
     $('torch').hidden = !camera.torch;
     $('camera-note').textContent = 'Camera is off.';
@@ -292,6 +371,7 @@ async function loadLibrary() {
 
 $('start').onclick = start;
 $('stop').onclick = stop;
+$('video').onclick = resume;
 $('torch').onclick = async () => {
   const on = $('torch').getAttribute('aria-pressed') !== 'true';
   if (await camera?.torch?.(on)) $('torch').setAttribute('aria-pressed', String(on));
@@ -302,8 +382,9 @@ $('typed').onsubmit = (e) => {
   e.preventDefault();
   const text = $('q').value.trim();
   if (!text) return;
-  if (/^[\d\s-]{8,}[\dXx]?$/.test(text) && !parseCode(text)) return toast('That number has a digit wrong. Check it against the cover.');
-  add(text);
+  const code = parseCode(text)?.code;
+  if (!code && /^[\d\s-]{8,}[\dXx]?$/.test(text)) return toast('That number has a digit wrong. Check it against the cover.');
+  if (!add(code ? { code } : { title: text })) toast('Already in the pile');
   $('q').value = '';
 };
 $('filter').onchange = draw;
@@ -319,8 +400,10 @@ for (const key of ['feePct', 'postage', 'minNet']) {
     draw();
   };
 }
-$('sound').checked = settings.sound;
-$('sound').onchange = (e) => { settings.sound = e.target.checked; local.set('settings', settings); };
+for (const key of ['sound', 'autoPrice', 'careful']) {
+  $(key).checked = settings[key];
+  $(key).onchange = (e) => { settings[key] = e.target.checked; local.set('settings', settings); };
+}
 
 $('library-file').onchange = async (e) => {
   const file = e.target.files[0];
@@ -360,7 +443,8 @@ async function boot(state) {
     onProblem: notice,
   });
   // Anything added while the page was still connecting.
-  for (const id of [...unsaved]) { save(items.get(id)); enqueue([id]); }
+  for (const id of [...unsaved]) { save(items.get(id)); if (settings.autoPrice) enqueue([id]); }
+  drawState();
   draw();
 }
 

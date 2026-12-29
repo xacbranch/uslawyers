@@ -7,29 +7,41 @@ import path from 'node:path';
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.csv': 'text/csv' };
 
-export function createHandler({ lookup, hasEbay, webDir, dataDir }) {
+export function createHandler({ lookup, read, hasEbay, webDir, dataDir }) {
   const scansFile = path.join(dataDir, 'scans.json');
   const json = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(body));
   };
 
+  // Requiring a JSON content type stops other websites from posting here through your browser.
+  async function readJson(req) {
+    if (req.headers['content-type'] !== 'application/json') return null;
+    let body = '';
+    for await (const chunk of req) if ((body += chunk).length > 8e6) return null;
+    return JSON.parse(body);
+  }
+
   return async function handler(req, res) {
     try {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname === '/api/status') return json(res, 200, { app: 'media-scanner', ebay: hasEbay });
       if (url.pathname === '/api/lookup') {
-        const q = url.searchParams.get('q')?.trim();
-        return q ? json(res, 200, await lookup(q)) : json(res, 400, { error: 'Missing q' });
+        const { q, title, creator = '', kind = 'other' } = Object.fromEntries(url.searchParams);
+        if (!q && !title) return json(res, 400, { error: 'Missing q or title' });
+        return json(res, 200, await lookup(q || { title, creator, kind }));
+      }
+      if (url.pathname === '/api/read' && req.method === 'POST') {
+        const view = await readJson(req);
+        if (!view?.image || !(view.width > 0) || !(view.height > 0)) return json(res, 400, { error: 'Expected an image' });
+        try { return json(res, 200, { items: await read(view) }); }
+        catch (e) { return json(res, 502, { error: e.message, stop: Boolean(e.stop) }); }
       }
       if (url.pathname === '/api/scans') {
         if (req.method === 'GET') return json(res, 200, existsSync(scansFile) ? JSON.parse(readFileSync(scansFile, 'utf8')) : []);
-        // Requiring a JSON content type stops other websites from posting here through your browser.
-        if (req.method === 'PUT' && req.headers['content-type'] === 'application/json') {
-          let body = '';
-          for await (const chunk of req) if ((body += chunk).length > 5e6) return json(res, 413, { error: 'Too large' });
-          const scans = JSON.parse(body);
-          if (!Array.isArray(scans)) return json(res, 400, { error: 'Expected a list' });
+        if (req.method === 'PUT') {
+          const scans = await readJson(req);
+          if (!Array.isArray(scans)) return json(res, 400, { error: 'Expected a JSON list' });
           writeFileSync(scansFile + '.tmp', JSON.stringify(scans, null, 1));
           renameSync(scansFile + '.tmp', scansFile);
           return json(res, 200, { saved: scans.length });

@@ -32,15 +32,19 @@ export async function musicBrainz(code, fetch = globalThis.fetch) {
   return { title: r.title, creator, year: year(r.date), kind: mediaKind(r.media?.[0]?.format) };
 }
 
-export async function discogs(code, token, fetch = globalThis.fetch) {
+const DISCOGS_FORMAT = { cd: 'CD', vinyl: 'Vinyl' };
+
+/** Finds a release by barcode, or by title, artist and format. */
+export async function discogs({ code, title, creator, kind }, token, fetch = globalThis.fetch) {
   const auth = { Authorization: `Discogs token=${token}` };
-  const r = (await getJson(fetch, `https://api.discogs.com/database/search?barcode=${code}&type=release&per_page=1`, auth)).results?.[0];
+  const search = new URLSearchParams({ type: 'release', per_page: '1', ...(code ? { barcode: code } : { release_title: title, artist: creator, format: DISCOGS_FORMAT[kind] }) });
+  const r = (await getJson(fetch, `https://api.discogs.com/database/search?${search}`, auth)).results?.[0];
   if (!r) return null;
-  const [creator, ...title] = r.title.split(' - ');
+  const [artist, ...rest] = r.title.split(' - ');
   const stats = await getJson(fetch, `https://api.discogs.com/marketplace/stats/${r.id}?curr_abbr=USD`, auth);
   return {
-    title: title.join(' - ') || creator,
-    creator: title.length ? creator.replace(/\s\(\d+\)$/, '') : '',
+    title: rest.join(' - ') || artist,
+    creator: rest.length ? artist.replace(/\s\(\d+\)$/, '') : '',
     year: year(r.year),
     kind: mediaKind((r.format ?? []).join(' ')),
     lowest: stats.lowest_price?.value ?? null,

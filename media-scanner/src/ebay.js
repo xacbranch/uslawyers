@@ -1,12 +1,15 @@
 // eBay Browse API client. It returns live listings (asking prices). Sold prices sit behind
 // the Marketplace Insights API, which eBay only opens to approved partners.
-import { summarise } from '../web/core.js';
+import { norm, summarise } from '../web/core.js';
 
 const HOST = 'https://api.ebay.com';
 const SCOPE = 'https://api.ebay.com/oauth/api_scope';
 // Like new, used/very good/good/acceptable. New copies would inflate the price of a shelf find.
 const USED = '2750|3000|4000|5000|6000';
-const CATEGORY = { book: '267', cd: '11233', vinyl: '11233', dvd: '11232', bluray: '11232', game: '1249' };
+// CDs, vinyl, DVDs and Blu-ray, books, video games.
+const CATEGORY = { book: '261186', cd: '176984', vinyl: '176985', dvd: '617', bluray: '617', game: '139973' };
+// Listings name the author or artist, but hardly ever the director or studio.
+const NAMES_CREATOR = new Set(['book', 'cd', 'vinyl', 'other']);
 const LOT = /\b(lots?|bundle|wholesale|job ?lot|you pick|u pick|pick (your|and)|choose)\b/i;
 const ENOUGH = 3;
 
@@ -55,12 +58,14 @@ export function createEbay({ clientId, clientSecret, marketplace = 'EBAY_US', fe
     if (code) attempts.push({ q: code });
     if (title) {
       const category = CATEGORY[kind];
-      attempts.push({ q: [title, creator].filter(Boolean).join(' ').slice(0, 100), ...(category && { category_ids: category }) });
+      const by = NAMES_CREATOR.has(kind) ? creator : '';
+      attempts.push({ q: [title, by].filter(Boolean).join(' ').slice(0, 100), ...(category && { category_ids: category }) });
     }
     let best = [], by = '';
     for (const params of attempts) {
-      const items = await search(params);
-      if (items.length > best.length) { best = items; by = params.q && params.q !== code ? 'title' : 'barcode'; }
+      const byTitle = Boolean(params.q && params.q !== code);
+      const items = (await search(params)).filter((i) => !byTitle || isSameItem(i.title, { title, creator, kind }));
+      if (items.length > best.length) { best = items; by = byTitle ? 'title' : 'barcode'; }
       if (best.length >= ENOUGH) break;
     }
     const stats = summarise(best.map(totalPrice));
@@ -69,6 +74,14 @@ export function createEbay({ clientId, clientSecret, marketplace = 'EBAY_US', fe
       listing: by === 'barcode' && best.length ? { title: typicalTitle(best.map((i) => i.title)), kind: kindOf(best) } : null,
     };
   };
+}
+
+/** Keyword search also returns near misses. Keep listings that name the whole title and someone in the credits. */
+export function isSameItem(listing, { title, creator, kind }) {
+  const words = new Set(norm(listing.replace(/[()[\]]/g, ' ')).split(' '));
+  if (!norm(title).split(' ').every((w) => words.has(w))) return false;
+  const names = NAMES_CREATOR.has(kind) ? norm(creator).split(' ').filter((w) => w.length > 2 && w !== 'and') : [];
+  return !names.length || names.some((w) => words.has(w));
 }
 
 /** Item price plus the cheapest stated postage, since that is what the buyer pays. */

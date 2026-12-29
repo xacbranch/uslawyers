@@ -1,31 +1,20 @@
-// Live view barcode reading. The same decoder runs on iPhone and Android.
+// The live view. It watches for the picture to hold still on something new, then hands that
+// view over to be read. Nothing is sent while the camera is moving or looking at the same thing.
 
-let decoder;
-function loadDecoder() {
-  decoder ??= (async () => {
-    const add = (src) => new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      Object.assign(s, { src, onload: resolve, onerror: reject });
-      document.head.append(s);
-    });
-    await Promise.all([add('vendor/zxing-reader.js'), add('vendor/zxing-wasm-bytes.js')]);
-    const wasmBinary = Uint8Array.from(atob(self.ZXING_WASM_B64), (c) => c.charCodeAt(0)).buffer;
-    await self.ZXingWASM.prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true });
-    return self.ZXingWASM.readBarcodes;
-  })().catch(() => { decoder = null; throw Object.assign(new Error('decoder'), { name: 'decoder' }); });
-  return decoder;
-}
-loadDecoder().catch(() => {}); // have it ready before the camera opens
-
-const FORMATS = ['EAN13', 'UPCA', 'UPCE', 'EAN8'];
-const FRAME_GAP = 90; // ms between reads: quick to the eye, easy on the battery
-const REARM = 2500; // ms a code must be out of view before it counts as a new item
+const TICK = 120; // ms between looks
+const STILL_TICKS = 3; // about a third of a second held still
+const SAME = 1.15; // two looks that differ by less than this show the same thing (see compare)
+const REACH = 3; // how far a hand may wander on one view, in grid squares, each 1/48 of it
+const BLANK = 2.5; // less edge detail than this is a wall, a table or a lens cap
+const MAX_PIXELS = 1_100_000; // small enough that Claude reads it unresized, so its boxes line up
+const W = 48, H = 48;
+const FINE = 4; // looks are taken this much finer, then averaged, so fine print does not flicker
 
 /**
- * Open the rear camera and call onCode for each barcode that comes into view.
- * onCode returns true when it took the code.
+ * Open the rear camera. onView(canvas) gets each new view worth reading.
+ * canRead() says whether there is room for another one.
  */
-export async function startCamera(video, { onCode, onEnd, sound }) {
+export async function startCamera(video, { onView, onEnd, canRead, sound }) {
   // Must be made during the tap, or iPhones keep it silent.
   const audio = window.AudioContext ? new AudioContext() : null;
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -34,72 +23,130 @@ export async function startCamera(video, { onCode, onEnd, sound }) {
   }).catch((e) => { audio?.close(); throw e; });
   const [track] = stream.getVideoTracks();
 
-  let running = true;
+  let timer = 0;
   const stop = () => {
-    running = false;
+    clearInterval(timer);
     stream.getTracks().forEach((t) => t.stop());
     video.srcObject = null;
     if (audio && audio.state !== 'closed') audio.close();
   };
-
-  let readBarcodes;
   try {
     video.srcObject = stream;
-    [readBarcodes] = await Promise.all([loadDecoder(), video.play()]);
+    await video.play();
   } catch (e) { stop(); throw e; }
-  track.addEventListener('ended', () => { if (running) onEnd(); });
+  track.addEventListener('ended', onEnd);
 
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  const seen = new Map(); // code -> last time it was in view
-  let candidate = null;
+  const small = Object.assign(document.createElement('canvas'), { width: W * FINE, height: H * FINE });
+  const ctx = small.getContext('2d', { willReadFrequently: true });
+  let previous = null, lastRead = null, still = 0;
 
-  async function read() {
-    const { videoWidth: w, videoHeight: h } = video;
-    if (!w) return;
-    // The middle 70% of the frame, so a neighbour on the shelf is not picked up.
-    const cropH = Math.round(h * 0.7), scale = Math.min(1, 1280 / w);
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(cropH * scale);
-    ctx.drawImage(video, 0, (h - cropH) / 2, w, cropH, 0, 0, canvas.width, canvas.height);
-    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const [hit] = await readBarcodes(image, { formats: FORMATS, tryHarder: true, maxNumberOfSymbols: 1 });
-    if (!running) return;
-    const code = hit?.isValid ? hit.text : null;
-    if (!code) return;
-    const now = performance.now();
-    const fresh = now - (seen.get(code) ?? -Infinity) > REARM;
-    if (!fresh) { seen.set(code, now); return; }
-    // Two reads in a row must agree before it counts.
-    if (candidate !== code) { candidate = code; return; }
-    candidate = null;
-    seen.set(code, now);
-    if (onCode(code) && sound()) beep(audio);
+  function look() {
+    if (!video.videoWidth) return;
+    ctx.drawImage(video, ...visibleArea(video), 0, 0, small.width, small.height);
+    const now = brightness(ctx.getImageData(0, 0, small.width, small.height).data);
+    const step = previous && compare(now, previous);
+    still = step && step.left < SAME && step.moved <= 1 ? still + 1 : 0;
+    previous = now;
+    if (still < STILL_TICKS || detail(now) < BLANK || !canRead()) return;
+    if (!lastRead || compare(now, lastRead).left > SAME) take(now);
   }
 
-  (async () => {
-    while (running) {
-      const began = performance.now();
-      await read().catch(console.error);
-      await new Promise((r) => setTimeout(r, Math.max(10, FRAME_GAP - (performance.now() - began))));
-    }
-  })();
+  function take(now) {
+    lastRead = now;
+    still = 0;
+    const [x, y, w, h] = visibleArea(video);
+    const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (w * h)));
+    const view = Object.assign(document.createElement('canvas'), { width: Math.round(w * scale), height: Math.round(h * scale) });
+    view.getContext('2d').drawImage(video, x, y, w, h, 0, 0, view.width, view.height);
+    if (sound()) beep(audio);
+    onView(view);
+  }
 
+  timer = setInterval(look, TICK);
   const canLight = track.getCapabilities?.().torch;
   return {
     stop,
+    /** Read whatever is in view as soon as it is still, even if it was read before. */
+    again() { lastRead = null; },
     torch: canLight ? (on) => track.applyConstraints({ advanced: [{ torch: on }] }).then(() => true, () => false) : null,
   };
+}
+
+/** The part of the camera picture that the page shows: only what you can see gets read. */
+function visibleArea(video) {
+  const { videoWidth: vw, videoHeight: vh, clientWidth: cw, clientHeight: ch } = video;
+  const scale = Math.max(cw / vw, ch / vh);
+  const w = Math.min(vw, cw / scale), h = Math.min(vh, ch / scale);
+  return [(vw - w) / 2, (vh - h) / 2, w, h];
+}
+
+/** The picture as a W x H grid of brightness, 0 to 255. */
+export function brightness(rgba) {
+  const out = new Float32Array(W * H), wide = W * FINE;
+  for (let i = 0; i < rgba.length / 4; i++) {
+    const cell = Math.floor(i / wide / FINE) * W + Math.floor((i % wide) / FINE);
+    out[cell] += 0.3 * rgba[i * 4] + 0.59 * rgba[i * 4 + 1] + 0.11 * rgba[i * 4 + 2];
+  }
+  return out.map((sum) => sum / FINE ** 2);
+}
+
+/** Even out light and contrast, so auto exposure settling does not look like a new picture. */
+function level(grid) {
+  const mean = grid.reduce((n, v) => n + v, 0) / grid.length;
+  const spread = Math.sqrt(grid.reduce((n, v) => n + (v - mean) ** 2, 0) / grid.length) || 1;
+  return grid.map((v) => (v - mean) / spread);
+}
+
+/**
+ * Line two looks up as well as a small shift allows. `moved` is that shift in grid squares and
+ * `left` is the difference that remains. It is divided by the detail because the same small
+ * shake changes a shelf of spines far more than it changes one plain cover.
+ */
+export function compare(now, before) {
+  const a = level(now), b = level(before);
+  const gap = (dx, dy) => {
+    let sum = 0;
+    for (let y = Math.max(0, -dy); y < H - Math.max(0, dy); y++) for (let x = Math.max(0, -dx); x < W - Math.max(0, dx); x++) {
+      sum += Math.abs(a[y * W + x] - b[(y + dy) * W + x + dx]);
+    }
+    return sum / ((W - Math.abs(dx)) * (H - Math.abs(dy)));
+  };
+  let least = gap(0, 0), moved = 0;
+  for (let dy = -REACH; dy <= REACH; dy++) for (let dx = -REACH; dx <= REACH; dx++) {
+    const g = gap(dx, dy);
+    if (g < least * 0.97) { least = g; moved = Math.max(Math.abs(dx), Math.abs(dy)); }
+  }
+  return { left: least / (detail(a) || 1), moved };
+}
+
+/** Average step in brightness from one grid square to the next. */
+export function detail(a) {
+  let sum = 0;
+  for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) {
+    const i = y * W + x;
+    sum += Math.abs(a[i] - a[i + 1]) + Math.abs(a[i] - a[i + W]);
+  }
+  return sum / (2 * (W - 1) * (H - 1));
 }
 
 function beep(audio) {
   if (!audio) return;
   audio.resume?.();
   const tone = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime;
-  tone.frequency.value = 1760;
-  gain.gain.setValueAtTime(0.12, t);
-  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+  tone.frequency.value = 1320;
+  gain.gain.setValueAtTime(0.1, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
   tone.connect(gain).connect(audio.destination);
   tone.start(t);
-  tone.stop(t + 0.13);
+  tone.stop(t + 0.11);
+}
+
+/** Cut one item out of a view as a small picture for the list, about 4 KB. */
+export function cutOut(view, box) {
+  if (!box) return null;
+  const w = box.right - box.left, h = box.bottom - box.top;
+  const scale = Math.min(1, 150 / Math.max(w, h));
+  const canvas = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) });
+  canvas.getContext('2d').drawImage(view, box.left, box.top, w, h, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.7);
 }

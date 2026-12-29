@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildReference, ebayLinks, matchReference, toCsv, valueOf } from '../web/core.js';
 import { createLookup } from '../src/lookup.js';
+import { createReader } from '../src/read.js';
 import { lanAddresses, serve } from '../src/server.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,7 +48,7 @@ else if (command === 'import') {
   warnNoKeys(hasEbay);
   const plainHttp = args.includes('--http');
   const port = Number(process.env.PORT) || 8443;
-  await serve({ port, plainHttp, lookup, hasEbay, webDir: path.join(root, 'web'), dataDir });
+  await serve({ port, plainHttp, lookup, read: createReader(), hasEbay, webDir: path.join(root, 'web'), dataDir });
   if (plainHttp) console.log(`Scanner on http://localhost:${port}`);
   else {
     console.log('On your phone, on the same Wi-Fi, open:');
