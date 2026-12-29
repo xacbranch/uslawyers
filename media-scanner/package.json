@@ -1,0 +1,13 @@
+{
+  "name": "media-scanner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scan books, CDs, DVDs and records with a phone camera and price them against eBay or your own CSV",
+  "type": "module",
+  "bin": { "media-scan": "bin/scan.js" },
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "start": "node bin/scan.js serve",
+    "test": "node --test test/*.test.js"
+  }
+}

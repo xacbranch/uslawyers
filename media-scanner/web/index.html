@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shelf scanner</title>
+<meta name="claude:search" content="A live barcode scanner for books, CDs, DVDs and records. Point the phone camera at a barcode and each item joins a list with its resale value, what is left after fees, and whether it is already in a music library. Yellow and red price-sticker look. Also known as a resale scanner, thrift scanner or media price checker.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <section class="scan">
+    <header>
+      <h1>Shelf scanner</h1>
+      <p id="totals" aria-live="polite">Nothing scanned yet</p>
+    </header>
+
+    <div class="view" id="view">
+      <video id="video" playsinline muted></video>
+      <div class="aim" aria-hidden="true"></div>
+      <div class="idle" id="idle">
+        <button id="start" class="big">Start camera</button>
+        <p id="camera-note">Point at the barcode on the back. Keep going, prices fill in behind you.</p>
+      </div>
+      <div class="live">
+        <button id="torch" hidden aria-pressed="false">Light</button>
+        <button id="stop">Stop</button>
+      </div>
+      <div class="last" id="last" hidden>
+        <span class="tag" id="last-tag"></span>
+        <span><strong id="last-title"></strong><small id="last-note"></small></span>
+      </div>
+    </div>
+
+    <form id="typed">
+      <label for="q">No barcode? Type the ISBN, number or title</label>
+      <div><input id="q" name="q" autocomplete="off" enterkeyhint="search" placeholder="Dummy Portishead CD"><button>Add</button></div>
+    </form>
+  </section>
+
+  <section class="pile">
+    <p id="notice" role="status" hidden></p>
+    <div class="bar">
+      <label>Show
+        <select id="filter">
+          <option value="all">Everything</option>
+          <option value="list">Worth listing</option>
+          <option value="library">In my library</option>
+          <option value="none">No price yet</option>
+        </select>
+      </label>
+      <label>Order
+        <select id="sort">
+          <option value="new">Newest first</option>
+          <option value="value">Highest value</option>
+        </select>
+      </label>
+      <button id="price-waiting" hidden></button>
+    </div>
+
+    <ul id="items"></ul>
+    <div id="empty">
+      <h2>Your pile starts here</h2>
+      <p>Each item you scan lands in this list with a price, what you would keep after fees, and whether the album is already in your library.</p>
+    </div>
+
+    <details class="setup">
+      <summary>Fees, library and export</summary>
+      <div class="fields">
+        <label for="feePct">eBay fee, %<input id="feePct" type="number" min="0" max="50" step="0.1" inputmode="decimal"></label>
+        <label for="postage">Postage, $<input id="postage" type="number" min="0" max="100" step="0.25" inputmode="decimal"></label>
+        <label for="minNet">List it if I keep at least, $<input id="minNet" type="number" min="0" max="1000" step="1" inputmode="decimal"></label>
+      </div>
+      <p id="library-note">No library loaded.</p>
+      <div class="actions">
+        <label class="button">Use another CSV<input id="library-file" type="file" accept=".csv,text/csv"></label>
+        <button id="export">Export list</button>
+        <button id="clear">Clear list</button>
+        <label class="check"><input id="sound" type="checkbox"> Beep on scan</label>
+      </div>
+    </details>
+  </section>
+</main>
+
+<div id="toast" role="status" hidden><span></span><button>Undo</button></div>
+
+<template id="row">
+  <li>
+    <details>
+      <summary>
+        <span class="tag"></span>
+        <span class="what"><strong></strong><small></small><em hidden></em></span>
+      </summary>
+      <div class="more">
+        <p class="why"></p>
+        <p class="basis"></p>
+        <p class="sources"></p>
+        <div class="actions">
+          <label>Sold price you found, $<input class="sold" type="number" min="0" step="0.01" inputmode="decimal"></label>
+          <a class="button sold-link" target="_blank" rel="noopener">Sold on eBay</a>
+          <a class="button active-link" target="_blank" rel="noopener">For sale on eBay</a>
+          <button class="again">Price again</button>
+          <button class="remove">Remove</button>
+        </div>
+      </div>
+    </details>
+  </li>
+</template>
+<script type="module" src="app.js"></script>
+</body>
+</html>
